@@ -55,8 +55,8 @@ private fun DroidScope() {
     val fg = if(look == Look.LIGHT) Color(0xFF17191D) else Color(0xFFF5F6F8)
     val muted = if(look == Look.LIGHT) Color(0xFF666C75) else Color(0xFFA6ADBA)
     MaterialTheme(colorScheme = if(look == Look.LIGHT) lightColorScheme(primary=Color(0xFF176BCE), background=bg, surface=panel) else darkColorScheme(primary=Color(0xFF80B3FF), background=bg, surface=panel)) {
-        Surface(Modifier.fillMaxSize(), color=bg) {
-            Column {
+        Surface(Modifier.fillMaxSize().safeDrawingPadding(), color=bg) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=20.dp, vertical=15.dp), verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if(showSettings) "Settings" else "DroidScope", color=fg, fontSize=25.sp, fontWeight=FontWeight.Bold)
@@ -64,17 +64,20 @@ private fun DroidScope() {
                     }
                     IconButton(onClick={ showSettings = !showSettings }) { Icon(if(showSettings) Icons.Default.ArrowBack else Icons.Default.Settings, contentDescription="Settings", tint=fg) }
                 }
-                if(showSettings) SettingsContent(look,{look=it},live,{live=it},seconds,{seconds=it},panel,fg,muted)
-                else {
+                if(showSettings) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) { SettingsContent(look,{look=it},live,{live=it},seconds,{seconds=it},panel,fg,muted) }
+                } else {
                     val snap by rememberSnapshot(live,seconds)
-                    when(tab) {
-                        Tab.HOME -> HomeContent(snap,panel,fg,muted)
-                        Tab.CPU -> CpuContent(snap,panel,fg,muted)
-                        Tab.GPU -> GpuContent(snap,panel,fg,muted)
-                        Tab.MEMORY -> MemoryContent(snap,panel,fg,muted)
-                        Tab.BATTERY -> BatteryContent(snap,panel,fg,muted)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when(tab) {
+                            Tab.HOME -> HomeContent(snap,panel,fg,muted)
+                            Tab.CPU -> CpuContent(snap,panel,fg,muted)
+                            Tab.GPU -> GpuContent(snap,panel,fg,muted)
+                            Tab.MEMORY -> MemoryContent(snap,panel,fg,muted)
+                            Tab.BATTERY -> BatteryContent(snap,panel,fg,muted)
+                        }
                     }
-                    NavigationBar(containerColor=panel) {
+                    NavigationBar(windowInsets=WindowInsets(0,0,0,0),containerColor=panel) {
                         Tab.values().forEach { t ->
                             val icon = when(t) { Tab.HOME -> Icons.Default.Dashboard; Tab.CPU -> Icons.Default.Memory; Tab.GPU -> Icons.Default.GraphicEq; Tab.MEMORY -> Icons.Default.Storage; Tab.BATTERY -> Icons.Default.BatteryFull }
                             NavigationBarItem(selected=tab==t,onClick={tab=t},icon={Icon(icon,contentDescription=t.title)},label={Text(t.title,fontSize=10.sp)})
