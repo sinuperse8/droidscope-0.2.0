@@ -35,9 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.Locale
@@ -57,7 +54,6 @@ class MainActivity : ComponentActivity() { companion object { const val SHIZUKU_
 @Composable
 private fun DroidScope() {
     var tab by remember { mutableStateOf(Tab.HOME) }
-    var look by remember { mutableStateOf(Look.AMOLED) }
     var showSettings by remember { mutableStateOf(false) }
     var live by remember { mutableStateOf(true) }
     val context = LocalContext.current
@@ -70,7 +66,6 @@ private fun DroidScope() {
     var shizukuRunning by remember { mutableStateOf(false) }
     var diagnostic by remember { mutableStateOf("No diagnostics run yet.") }
     var diagnosticBusy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         while (true) {
             shizukuRunning = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -113,19 +108,7 @@ private fun DroidScope() {
                             shizukuOptIn,{shizukuOptIn=it},shizukuRunning,shizukuGranted,
                             { runCatching { if (Shizuku.pingBinder()) Shizuku.requestPermission(MainActivity.SHIZUKU_REQUEST) } },
                             diagnostic,diagnosticBusy,{
-                                if (shizukuGranted && !diagnosticBusy) {
-                                    diagnosticBusy=true
-                                    scope.launch(Dispatchers.IO) {
-                                        val result = runCatching {
-                                            @Suppress("DEPRECATION")
-                                            val process = Shizuku.newProcess(arrayOf("sh","-c","id; getprop ro.hardware; getprop ro.board.platform"), null, null)
-                                            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-                                            process.waitFor()
-                                            output.ifBlank { "No output returned." }
-                                        }.getOrElse { "Diagnostic failed: " + (it.message ?: "unknown error") }
-                                        withContext(Dispatchers.Main) { diagnostic=result; diagnosticBusy=false }
-                                    }
-                                }
+                                diagnostic = if (shizukuRunning && shizukuGranted) "Shizuku is connected and DroidScope has permission. Advanced shell diagnostics are not enabled in this build yet." else "Shizuku is not ready or permission is missing."
                             },panel,fg,muted)
                     }
                 } else {
