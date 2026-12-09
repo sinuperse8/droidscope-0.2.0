@@ -9,9 +9,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.StatFs
+import android.content.pm.PackageManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.Locale
 
@@ -39,7 +50,7 @@ private data class Snapshot(
     val diskTotal:Long, val diskFree:Long, val resolution:String, val hz:String, val gl:String, val thermal:String
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity() { companion object { const val SHIZUKU_REQUEST = 1001 }
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { DroidScope() } }
 }
 
@@ -49,7 +60,35 @@ private fun DroidScope() {
     var look by remember { mutableStateOf(Look.AMOLED) }
     var showSettings by remember { mutableStateOf(false) }
     var live by remember { mutableStateOf(true) }
-    var seconds by remember { mutableIntStateOf(2) }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("droidscope_prefs", Context.MODE_PRIVATE) }
+    var setupComplete by remember { mutableStateOf(prefs.getBoolean("setup_complete", false)) }
+    var shizukuOptIn by remember { mutableStateOf(prefs.getBoolean("shizuku_enabled", false)) }
+    var look by remember { mutableStateOf(runCatching { Look.valueOf(prefs.getString("theme", "AMOLED") ?: "AMOLED") }.getOrDefault(Look.AMOLED)) }
+    var seconds by remember { mutableIntStateOf(prefs.getInt("refresh_seconds", 2)) }
+    var shizukuGranted by remember { mutableStateOf(false) }
+    var shizukuRunning by remember { mutableStateOf(false) }
+    var diagnostic by remember { mutableStateOf("No diagnostics run yet.") }
+    var diagnosticBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        while (true) {
+            shizukuRunning = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+            shizukuGranted = shizukuRunning && runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+            delay(1500)
+        }
+    }
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == MainActivity.SHIZUKU_REQUEST) shizukuGranted = grantResult == PackageManager.PERMISSION_GRANTED
+        }
+        Shizuku.addRequestPermissionResultListener(listener)
+        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
+    LaunchedEffect(look, seconds, setupComplete, shizukuOptIn) {
+        prefs.edit().putString("theme", look.name).putInt("refresh_seconds", seconds)
+            .putBoolean("setup_complete", setupComplete).putBoolean("shizuku_enabled", shizukuOptIn).apply()
+    }
     val bg = when(look) { Look.AMOLED -> Color.Black; Look.DARK -> Color(0xFF101216); Look.LIGHT -> Color(0xFFF4F5F7) }
     val panel = when(look) { Look.AMOLED -> Color(0xFF111318); Look.DARK -> Color(0xFF1D2128); Look.LIGHT -> Color.White }
     val fg = if(look == Look.LIGHT) Color(0xFF17191D) else Color(0xFFF5F6F8)
@@ -64,17 +103,45 @@ private fun DroidScope() {
                     }
                     IconButton(onClick={ showSettings = !showSettings }) { Icon(if(showSettings) Icons.Default.ArrowBack else Icons.Default.Settings, contentDescription="Settings", tint=fg) }
                 }
-                if(showSettings) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) { SettingsContent(look,{look=it},live,{live=it},seconds,{seconds=it},panel,fg,muted) }
+                if (!setupComplete) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        SetupContent(look, { look=it }, shizukuOptIn, { shizukuOptIn=it }, { setupComplete=true }, panel, fg, muted)
+                    }
+                } else if(showSettings) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        SettingsContent(look,{look=it},live,{live=it},seconds,{seconds=it},
+                            shizukuOptIn,{shizukuOptIn=it},shizukuRunning,shizukuGranted,
+                            { runCatching { if (Shizuku.pingBinder()) Shizuku.requestPermission(MainActivity.SHIZUKU_REQUEST) } },
+                            diagnostic,diagnosticBusy,{
+                                if (shizukuGranted && !diagnosticBusy) {
+                                    diagnosticBusy=true
+                                    scope.launch(Dispatchers.IO) {
+                                        val result = runCatching {
+                                            @Suppress("DEPRECATION")
+                                            val process = Shizuku.newProcess(arrayOf("sh","-c","id; getprop ro.hardware; getprop ro.board.platform"), null, null)
+                                            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+                                            process.waitFor()
+                                            output.ifBlank { "No output returned." }
+                                        }.getOrElse { "Diagnostic failed: " + (it.message ?: "unknown error") }
+                                        withContext(Dispatchers.Main) { diagnostic=result; diagnosticBusy=false }
+                                    }
+                                }
+                            },panel,fg,muted)
+                    }
                 } else {
                     val snap by rememberSnapshot(live,seconds)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when(tab) {
-                            Tab.HOME -> HomeContent(snap,panel,fg,muted)
-                            Tab.CPU -> CpuContent(snap,panel,fg,muted)
-                            Tab.GPU -> GpuContent(snap,panel,fg,muted)
-                            Tab.MEMORY -> MemoryContent(snap,panel,fg,muted)
-                            Tab.BATTERY -> BatteryContent(snap,panel,fg,muted)
+                        AnimatedContent(targetState=tab, transitionSpec={
+                            (fadeIn() + slideInVertically { it / 14 }) togetherWith
+                                (fadeOut() + slideOutVertically { -it / 14 })
+                        }, label="tab-transition") { page ->
+                            when(page) {
+                                Tab.HOME -> HomeContent(snap,panel,fg,muted)
+                                Tab.CPU -> CpuContent(snap,panel,fg,muted)
+                                Tab.GPU -> GpuContent(snap,panel,fg,muted)
+                                Tab.MEMORY -> MemoryContent(snap,panel,fg,muted)
+                                Tab.BATTERY -> BatteryContent(snap,panel,fg,muted)
+                            }
                         }
                     }
                     NavigationBar(windowInsets=WindowInsets(0,0,0,0),containerColor=panel) {
@@ -198,7 +265,43 @@ private fun gb(n:Long)=String.format(Locale.US,"%.2f GB",n/1073741824.0)
         item { Tile("Health / cycle count","Not exposed","Not reliably available to ordinary apps",p,f,m) }
     }
 }
-@Composable private fun SettingsContent(look:Look,setLook:(Look)->Unit,live:Boolean,setLive:(Boolean)->Unit,seconds:Int,setSeconds:(Int)->Unit,p:Color,f:Color,m:Color) {
+@Composable private fun SetupContent(look:Look,setLook:(Look)->Unit,shizuku:Boolean,setShizuku:(Boolean)->Unit,finish:()->Unit,p:Color,f:Color,m:Color) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item { Spacer(Modifier.height(18.dp)) }
+        item { Text("Welcome to DroidScope",color=f,fontSize=27.sp,fontWeight=FontWeight.Bold) }
+        item { Text("Set up your hardware dashboard. You can change these choices later.",color=m,fontSize=14.sp) }
+        item { Heading("CHOOSE YOUR THEME",m) }
+        item {
+            Card(colors=CardDefaults.cardColors(containerColor=p),shape=RoundedCornerShape(20.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Look.values().forEach { option ->
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            RadioButton(selected=look==option,onClick={setLook(option)})
+                            Text(when(option) { Look.AMOLED -> "AMOLED black"; Look.DARK -> "Dark grey"; Look.LIGHT -> "Light" },color=f)
+                        }
+                    }
+                }
+            }
+        }
+        item { Heading("OPTIONAL EXTRA ACCESS",m) }
+        item {
+            Card(colors=CardDefaults.cardColors(containerColor=p),shape=RoundedCornerShape(20.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Shizuku support",color=f,fontWeight=FontWeight.SemiBold)
+                    Text("Enables supported advanced diagnostics after Shizuku is installed, started and permission is granted. DroidScope works without it.",color=m,fontSize=12.sp)
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text("Enable Shizuku features",color=f,modifier=Modifier.weight(1f))
+                        Switch(checked=shizuku,onCheckedChange=setShizuku)
+                    }
+                }
+            }
+        }
+        item { Button(onClick=finish,modifier=Modifier.fillMaxWidth()) { Text("Finish setup") } }
+        item { Text("No root required for normal monitoring.",color=m,fontSize=11.sp) }
+    }
+}
+
+@Composable private fun SettingsContent(look:Look,setLook:(Look)->Unit,live:Boolean,setLive:(Boolean)->Unit,seconds:Int,setSeconds:(Int)->Unit,shizukuOptIn:Boolean,setShizukuOptIn:(Boolean)->Unit,shizukuRunning:Boolean,shizukuGranted:Boolean,requestShizuku:()->Unit,diagnostic:String,diagnosticBusy:Boolean,runDiagnostic:()->Unit,p:Color,f:Color,m:Color) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item { Heading("APPEARANCE",m) }
         item {
@@ -230,8 +333,21 @@ private fun gb(n:Long)=String.format(Locale.US,"%.2f GB",n/1073741824.0)
             }
         }
         item { Heading("SHIZUKU",m) }
-        item { Tile("Integration","Not connected","Shizuku command execution is not implemented yet. All current readings work without it.",p,f,m) }
+        item {
+            Card(colors=CardDefaults.cardColors(containerColor=p),shape=RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("Optional advanced access",color=f,fontWeight=FontWeight.SemiBold)
+                    Text(if(!shizukuOptIn) "Shizuku support is disabled in setup." else if(!shizukuRunning) "Shizuku is not running. Install and start the Shizuku app first." else if(shizukuGranted) "Connected · permission granted" else "Shizuku is running · permission needed",color=if(shizukuGranted) Color(0xFF55D6A0) else m,fontSize=12.sp)
+                    if(shizukuOptIn) {
+                        Button(onClick=requestShizuku,enabled=shizukuRunning && !shizukuGranted,modifier=Modifier.fillMaxWidth()) { Text(if(shizukuGranted) "Permission granted" else "Grant Shizuku permission") }
+                        OutlinedButton(onClick=runDiagnostic,enabled=shizukuGranted && !diagnosticBusy,modifier=Modifier.fillMaxWidth()) { Text(if(diagnosticBusy) "Running diagnostics…" else "Run read-only diagnostics") }
+                        Text(diagnostic,color=m,fontSize=11.sp)
+                        Text("Access depends on whether Shizuku runs as ADB shell or root and on device restrictions.",color=m,fontSize=10.sp)
+                    }
+                }
+            }
+        }
         item { Heading("ABOUT",m) }
-        item { Tile("DroidScope","Version 0.2.0","Android device information · Early build",p,f,m) }
+        item { Tile("DroidScope","Version 0.3.0","Android device information · Experimental build",p,f,m) }
     }
 }
